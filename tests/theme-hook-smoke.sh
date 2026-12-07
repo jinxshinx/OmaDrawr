@@ -20,8 +20,47 @@ icons="$data/omadrawr/icons"
 apps="$data/applications"
 launcher_icons="$data/icons/hicolor/scalable/apps"
 runtime="$work/runtime"
-mkdir -p "$theme" "$entries" "$icons" "$apps" "$launcher_icons" "$runtime"
-HOME="$home" omarchy hook install theme-set \
+test_bin="$work/test-bin"
+mkdir -p "$theme" "$entries" "$icons" "$apps" "$launcher_icons" "$runtime" "$test_bin"
+
+# Minimal Omarchy CLI and renderer fakes. This exercises OmaDrawr's real hook
+# while keeping the test independent of an installed Omarchy system.
+export OMADRAWR_TEST_HOOK_FILE="$work/installed-theme-hook"
+cat >"$test_bin/omarchy" <<'MOCK'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ ${1:-} == hook ]] || exit 2
+case "${2:-}" in
+  install)
+    [[ ${3:-} == theme-set && -n ${4:-} ]] || exit 2
+    printf '%s\n' "$4" >"$OMADRAWR_TEST_HOOK_FILE"
+    ;;
+  theme-set)
+    [[ -s $OMADRAWR_TEST_HOOK_FILE && -n ${3:-} ]] || exit 2
+    hook=$(<"$OMADRAWR_TEST_HOOK_FILE")
+    if ! "$hook" "$3"; then
+      printf 'Hook failed: %s\n' "$hook" >&2
+      exit 1
+    fi
+    ;;
+  *) exit 2 ;;
+esac
+MOCK
+cat >"$test_bin/omarchy-theme-set-templates" <<'MOCK'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ ${1:-} == --icons && $# == 4 ]] || exit 2
+theme_dir=$2
+out_dir=$3
+set_dir=$4
+accent=$(sed -n 's/^[[:space:]]*accent[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$theme_dir/colors.toml")
+[[ -n $accent ]]
+mkdir -p "$out_dir"
+sed -E "s/\{\{[[:space:]]*[[:alnum:]_]+[[:space:]]*\}\}/$accent/g" \
+  "$set_dir/custom.svg.tpl" >"$out_dir/custom.svg"
+MOCK
+chmod +x "$test_bin/omarchy" "$test_bin/omarchy-theme-set-templates"
+PATH="$test_bin:$PATH" HOME="$home" omarchy hook install theme-set \
   "$root/share/90-omadrawr-template-icons" >/dev/null
 printf 'test-theme\n' >"$current/theme.name"
 printf '11\t11\n' >"$current/icons.revision"
@@ -93,7 +132,7 @@ run_hook() {
   XDG_STATE_HOME="$state" \
   XDG_RUNTIME_DIR="$runtime" \
   OMADRAWR_DEFAULT_TEMPLATE="$root/icon/OmaDrawr.svg.tpl" \
-  PATH="$PATH" \
+  PATH="$test_bin:$PATH" \
     omarchy hook theme-set test-theme
 }
 
@@ -152,7 +191,7 @@ failure_log="$work/failure.log"
 HOME="$home" XDG_DATA_HOME="$data" XDG_STATE_HOME="$state" \
   XDG_RUNTIME_DIR="$runtime" \
   OMADRAWR_DEFAULT_TEMPLATE="$root/icon/OmaDrawr.svg.tpl" \
-  PATH="$fake_bin:$PATH" \
+  PATH="$fake_bin:$test_bin:$PATH" \
   omarchy hook theme-set test-theme >"$failure_log" 2>&1 || true
 grep -q 'Hook failed:.*90-omadrawr-template-icons' "$failure_log"
 [[ $(hash "$rendered_one") == "$previous_one" ]]
