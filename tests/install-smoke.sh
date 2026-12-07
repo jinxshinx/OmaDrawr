@@ -6,7 +6,14 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 work=$(mktemp -d "${TMPDIR:-/tmp}/omadrawr-install.XXXXXX")
 home="$work/home"
 prefix="$work/prefix"
-trap 'rm -rf -- "$work"' EXIT
+cleanup() {
+  if [[ ${OMADRAWR_KEEP_TEST_WORK:-0} == 1 ]]; then
+    printf 'Kept installer smoke-test work directory: %s\n' "$work"
+  else
+    rm -rf -- "$work"
+  fi
+}
+trap cleanup EXIT
 
 mkdir -p "$home/.local/state/omarchy/current/theme" \
   "$home/.local/share/applications" "$home/system/share/applications" \
@@ -50,6 +57,11 @@ verify_installation() {
     "$home/.config/omarchy/hooks/theme-set.d"/* | wc -l) -eq 1 ]]
   cmp -s "$unrelated_hook" <(printf '#!/bin/bash\nexit 0\n')
 }
+
+run_installer --check >"$work/check.log"
+grep -q '^Dependencies: OK$' "$work/check.log"
+grep -q '^Build check: OK$' "$work/check.log"
+[[ ! -e $prefix/bin/omadrawr ]]
 
 run_installer --dry-run >/dev/null
 run_installer >/dev/null
@@ -219,3 +231,207 @@ run_binary_only_installer >/dev/null
 run_binary_only_installer --uninstall >/dev/null
 
 printf 'Legacy executable-only installation: OK\n'
+
+dependency_home="$work/dependency-home"
+dependency_prefix="$work/dependency-prefix"
+dependency_bin="$work/dependency-bin"
+dependency_state="$work/dependency-pacman-state"
+no_pacman_bin="$work/no-pacman-bin"
+uninstall_bin="$work/uninstall-bin"
+mkdir -p \
+  "$dependency_home/.local/state/omarchy/current/theme" \
+  "$dependency_home/.local/share/applications" \
+  "$dependency_home/.config/omarchy/hooks/theme-set.d" \
+  "$dependency_bin" "$no_pacman_bin" "$uninstall_bin"
+printf '%s\n' \
+  'mode = "dark"' \
+  'background = "#101010"' \
+  'foreground = "#f0f0f0"' \
+  'accent = "#124488"' \
+  >"$dependency_home/.local/state/omarchy/current/theme/colors.toml"
+printf '%s\n' \
+  cmake gcc make qt6-base qt6-declarative qt6-svg qt6-wayland \
+  omarchy python glib2 gawk bash findutils grep sed util-linux coreutils \
+  hyprland \
+  >"$dependency_state"
+
+cat >"$dependency_bin/pacman" <<'MOCK'
+#!/bin/bash
+set -euo pipefail
+state=${OMADRAWR_TEST_PACMAN_STATE:?}
+case "${1:-}" in
+  -Qq)
+    [[ -n ${2:-} ]] || exit 2
+    grep -Fxq -- "$2" "$state"
+    ;;
+  -S)
+    shift
+    packages=()
+    for argument in "$@"; do
+      case "$argument" in
+        --*) ;;
+        *) packages+=("$argument") ;;
+      esac
+    done
+    (( ${#packages[@]} > 0 )) || exit 2
+    printf 'Installing fake Arch packages: %s\n' "${packages[*]}"
+    for package in "${packages[@]}"; do
+      grep -Fxq -- "$package" "$state" ||
+        printf '%s\n' "$package" >>"$state"
+      sort -u -o "$state" "$state"
+      if [[ $package == jq && ! -e $(dirname "$0")/jq ]]; then
+        ln -s /usr/bin/jq "$(dirname "$0")/jq"
+      fi
+    done
+    ;;
+  *)
+    exit 2
+    ;;
+esac
+MOCK
+cat >"$dependency_bin/sudo" <<'MOCK'
+#!/bin/bash
+set -euo pipefail
+if [[ -n ${OMADRAWR_TEST_SUDO_DENY:-} ]]; then
+  echo "fake sudo: permission denied" >&2
+  exit 1
+fi
+[[ ${1:-} == pacman ]] || exit 2
+shift
+exec "$(dirname "$0")/pacman" "$@"
+MOCK
+chmod 755 "$dependency_bin/pacman" "$dependency_bin/sudo"
+
+# Build a controlled PATH that behaves like a complete Arch installation
+# except for jq. This lets the smoke tests exercise dependency detection
+# without consulting or changing the host package database.
+populate_test_path() {
+  local destination=$1
+  local directory source name blocked
+  shift
+
+  for directory in /usr/bin /usr/local/bin; do
+    [[ -d $directory ]] || continue
+    for source in "$directory"/*; do
+      name=${source##*/}
+      for blocked in "$@"; do
+        [[ $name == "$blocked" ]] && continue 2
+      done
+      if [[ ! -e $destination/$name && ! -L $destination/$name ]]; then
+        ln -s "$source" "$destination/$name"
+      fi
+    done
+  done
+}
+
+populate_test_path "$dependency_bin" jq pacman sudo
+populate_test_path "$no_pacman_bin" jq pacman sudo
+populate_test_path "$uninstall_bin" c++ cmake jq make pacman sudo
+
+run_dependency_installer() {
+  HOME="$dependency_home" \
+  XDG_CONFIG_HOME="$dependency_home/.config" \
+  XDG_DATA_HOME="$dependency_home/.local/share" \
+  XDG_STATE_HOME="$dependency_home/.local/state" \
+  OMADRAWR_TEST_PACMAN_STATE="$dependency_state" \
+  PATH="$dependency_bin" \
+    "$root/install.sh" --prefix "$dependency_prefix" "$@"
+}
+
+dependency_state_hash=$(sha256sum "$dependency_state" | cut -d' ' -f1)
+
+set +e
+printf 'n\n' | run_dependency_installer \
+  >"$work/dependency-declined.log" 2>&1
+declined_status=$?
+set -e
+[[ $declined_status -ne 0 ]]
+grep -q 'Missing build/runtime dependencies:' \
+  "$work/dependency-declined.log"
+grep -q 'jq - JSON parser used by the theme hook' \
+  "$work/dependency-declined.log"
+grep -q 'dependency installation declined; no packages were installed' \
+  "$work/dependency-declined.log"
+[[ ! -e $dependency_prefix/bin/omadrawr ]]
+[[ ! -e $dependency_bin/jq ]]
+
+run_dependency_installer --dry-run >"$work/dependency-dry-run.log"
+grep -q 'Would install missing Arch Linux packages with:' \
+  "$work/dependency-dry-run.log"
+grep -q 'sudo pacman -S --needed jq' \
+  "$work/dependency-dry-run.log"
+grep -q 'After those dependencies are installed, the installer would:' \
+  "$work/dependency-dry-run.log"
+[[ ! -e $dependency_prefix/bin/omadrawr ]]
+[[ ! -e $dependency_bin/jq ]]
+
+run_dependency_installer --check --dry-run \
+  >"$work/dependency-check-dry-run.log"
+grep -q 'Would install missing Arch Linux packages with:' \
+  "$work/dependency-check-dry-run.log"
+grep -q 'Dry run: build check skipped because dependencies are missing' \
+  "$work/dependency-check-dry-run.log"
+[[ ! -e $dependency_prefix/bin/omadrawr ]]
+[[ ! -e $dependency_bin/jq ]]
+[[ $(sha256sum "$dependency_state" | cut -d' ' -f1) == "$dependency_state_hash" ]]
+
+set +e
+printf 'y\n' | OMADRAWR_TEST_SUDO_DENY=1 \
+  run_dependency_installer >"$work/dependency-sudo-denied.log" 2>&1
+sudo_denied_status=$?
+set -e
+[[ $sudo_denied_status -ne 0 ]]
+grep -q 'pacman could not install the missing packages' \
+  "$work/dependency-sudo-denied.log"
+[[ ! -e $dependency_prefix/bin/omadrawr ]]
+[[ ! -e $dependency_bin/jq ]]
+
+set +e
+no_pacman_status=0
+HOME="$dependency_home" \
+XDG_CONFIG_HOME="$dependency_home/.config" \
+XDG_DATA_HOME="$dependency_home/.local/share" \
+XDG_STATE_HOME="$dependency_home/.local/state" \
+PATH="$no_pacman_bin" \
+  "$root/install.sh" --prefix "$dependency_prefix" --dry-run \
+  >"$work/dependency-no-pacman.log" 2>&1 || no_pacman_status=$?
+set -e
+[[ $no_pacman_status -ne 0 ]]
+grep -q 'Arch Linux was detected, but pacman is unavailable' \
+  "$work/dependency-no-pacman.log"
+grep -q '^On Arch Linux these are provided by:' \
+  "$work/dependency-no-pacman.log"
+[[ ! -e $dependency_prefix/bin/omadrawr ]]
+
+printf 'y\n' | run_dependency_installer \
+  >"$work/dependency-installed.log" 2>&1
+grep -q 'Installing missing Arch Linux packages:' \
+  "$work/dependency-installed.log"
+grep -q 'Installing fake Arch packages: jq' \
+  "$work/dependency-installed.log"
+grep -q '^Dependencies installed.$' \
+  "$work/dependency-installed.log"
+[[ -x $dependency_prefix/bin/omadrawr ]]
+[[ -x $dependency_bin/jq ]]
+
+HOME="$dependency_home" \
+XDG_CONFIG_HOME="$dependency_home/.config" \
+XDG_DATA_HOME="$dependency_home/.local/share" \
+XDG_STATE_HOME="$dependency_home/.local/state" \
+PATH="$uninstall_bin" \
+  "$root/install.sh" --prefix "$dependency_prefix" \
+  --uninstall --dry-run >"$work/dependency-uninstall-dry-run.log"
+grep -q '^Would back up and remove:$' \
+  "$work/dependency-uninstall-dry-run.log"
+[[ -x $dependency_prefix/bin/omadrawr ]]
+
+HOME="$dependency_home" \
+XDG_CONFIG_HOME="$dependency_home/.config" \
+XDG_DATA_HOME="$dependency_home/.local/share" \
+XDG_STATE_HOME="$dependency_home/.local/state" \
+PATH="$uninstall_bin" \
+  "$root/install.sh" --prefix "$dependency_prefix" --uninstall >/dev/null
+[[ ! -e $dependency_prefix/bin/omadrawr ]]
+[[ ! -e $dependency_home/.config/omarchy/hooks/theme-set.d/90-omadrawr-template-icons ]]
+
+printf 'Dependency detection, confirmation, dry-run, and uninstall isolation: OK\n'

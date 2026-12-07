@@ -14,6 +14,11 @@ Install or update OmaDrawr below DIR (default: ~/.local):
   DIR/share/applications/omadrawr.desktop
   DIR/share/icons/hicolor/scalable/apps/omadrawr.svg
 
+On Arch Linux, missing build and runtime packages are listed and can be
+installed with pacman after confirmation. Other systems receive manual
+installation guidance. --dry-run never installs packages. --uninstall never
+checks or installs build dependencies.
+
 The current Omarchy theme renders OmaDrawr's template into the launcher icon.
 If the renderer or theme palette is unavailable, the packaged static SVG
 remains in place as the fallback.
@@ -37,11 +42,226 @@ die() {
   exit 1
 }
 
+warn() {
+  printf 'install.sh: %s\n' "$*" >&2
+}
+
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 prefix="${HOME}/.local"
 check_only=false
 uninstall=false
 dry_run=false
+arch_linux=false
+pacman_available=false
+dependency_install_required=false
+missing_packages=()
+declare -A missing_package_seen=()
+declare -A missing_package_reason=()
+
+add_missing_package() {
+  local package=$1
+  local reason=$2
+
+  if [[ -z ${missing_package_seen[$package]+set} ]]; then
+    missing_packages+=("$package")
+    missing_package_seen[$package]=1
+    missing_package_reason[$package]=$reason
+  fi
+}
+
+check_command_dependency() {
+  local command=$1
+  local package=$2
+  local reason=$3
+
+  if ! command -v "$command" >/dev/null 2>&1; then
+    add_missing_package "$package" "$reason ($command)"
+  fi
+}
+
+has_qt_component() {
+  local component=$1
+  local directory
+  local -a roots=(
+    /usr/lib/cmake
+    /usr/lib64/cmake
+    /usr/local/lib/cmake
+    /usr/lib/*/cmake
+  )
+
+  for directory in "${roots[@]}"; do
+    [[ -f "$directory/$component/${component}Config.cmake" ]] && return 0
+  done
+  return 1
+}
+
+check_qt_component() {
+  local component=$1
+  local package=$2
+  local reason=$3
+
+  if ! has_qt_component "$component"; then
+    add_missing_package "$package" "$reason ($component)"
+  fi
+}
+
+check_arch_package() {
+  local package=$1
+  local reason=$2
+
+  if ! pacman -Qq "$package" >/dev/null 2>&1; then
+    add_missing_package "$package" "$reason"
+  fi
+}
+
+collect_missing_dependencies() {
+  missing_packages=()
+  missing_package_seen=()
+  missing_package_reason=()
+
+  # These are the packages selected by CMakeLists.txt's required Qt
+  # components, plus the Wayland platform plugin OmaDrawr runs on.
+  check_qt_component Qt6Core qt6-base \
+    "Qt 6 Core, GUI, D-Bus, and Test development files"
+  check_qt_component Qt6Gui qt6-base \
+    "Qt 6 Core, GUI, D-Bus, and Test development files"
+  check_qt_component Qt6DBus qt6-base \
+    "Qt 6 Core, GUI, D-Bus, and Test development files"
+  check_qt_component Qt6Test qt6-base \
+    "Qt 6 Core, GUI, D-Bus, and Test development files"
+  check_qt_component Qt6Qml qt6-declarative \
+    "Qt 6 QML, Quick, and Quick Controls 2 development files"
+  check_qt_component Qt6Quick qt6-declarative \
+    "Qt 6 QML, Quick, and Quick Controls 2 development files"
+  check_qt_component Qt6QuickControls2 qt6-declarative \
+    "Qt 6 QML, Quick, and Quick Controls 2 development files"
+  check_qt_component Qt6Svg qt6-svg "Qt 6 SVG development files"
+
+  if $arch_linux && $pacman_available; then
+    check_arch_package qt6-wayland "Qt 6 Wayland platform plugin"
+  fi
+
+  # Build tools from bin/build and CMakeLists.txt.
+  check_command_dependency cmake cmake "CMake 3.21 or newer"
+  check_command_dependency c++ gcc "C++17 compiler"
+  check_command_dependency make make "Make build tool"
+
+  # Omarchy integration and the installed theme hook.
+  check_command_dependency omarchy omarchy \
+    "Omarchy CLI used to install the theme hook"
+  check_command_dependency omarchy-theme-set-templates omarchy \
+    "Omarchy icon-template renderer"
+  check_command_dependency jq jq "JSON parser used by the theme hook"
+  check_command_dependency python3 python \
+    "Python 3 used by the theme hook"
+  check_command_dependency gsettings glib2 \
+    "GTK icon-theme query used at runtime"
+
+  # Shell tools used by the installer and installed hook.
+  check_command_dependency awk gawk "awk used by the theme hook"
+  check_command_dependency bash bash "Bash scripts"
+  check_command_dependency find findutils "find used by the theme hook"
+  check_command_dependency xargs findutils "xargs used by the theme hook"
+  check_command_dependency grep grep "grep used by the theme hook"
+  check_command_dependency sed sed "sed used by the theme hook"
+  check_command_dependency flock util-linux "flock used by the theme hook"
+  check_command_dependency realpath coreutils "coreutils used by the theme hook"
+  check_command_dependency sha256sum coreutils \
+    "coreutils checksum tools used by the installer"
+
+  if [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]]; then
+    check_command_dependency hyprctl hyprland \
+      "Hyprland runtime command"
+  fi
+}
+
+show_missing_dependencies() {
+  local package
+
+  printf 'Missing build/runtime dependencies:\n'
+  for package in "${missing_packages[@]}"; do
+    printf '  %s - %s\n' "$package" "${missing_package_reason[$package]}"
+  done
+}
+
+show_manual_dependency_help() {
+  local package
+
+  if $arch_linux && ! $pacman_available; then
+    warn "Arch Linux was detected, but pacman is unavailable."
+  else
+    warn "automatic dependency installation is supported on Arch Linux only."
+  fi
+  printf 'Install the equivalents of these dependencies with your package manager:\n'
+  for package in "${missing_packages[@]}"; do
+    printf '  %s - %s\n' "$package" "${missing_package_reason[$package]}"
+  done
+  printf 'On Arch Linux these are provided by:\n  %s\n' \
+    "${missing_packages[*]}"
+}
+
+resolve_dependencies() {
+  local answer
+  local -a still_missing
+
+  collect_missing_dependencies
+  if (( ${#missing_packages[@]} == 0 )); then
+    printf 'Dependencies: OK\n'
+    return 0
+  fi
+
+  show_missing_dependencies
+  if $dry_run; then
+    if $arch_linux && $pacman_available; then
+      printf 'Would install missing Arch Linux packages with:\n'
+      printf '  sudo pacman -S --needed %s\n' "${missing_packages[*]}"
+      dependency_install_required=true
+      return 0
+    fi
+    show_manual_dependency_help
+    dependency_install_required=true
+    return 1
+  fi
+
+  if ! $arch_linux || ! $pacman_available; then
+    show_manual_dependency_help
+    return 1
+  fi
+  if ! command -v sudo >/dev/null 2>&1; then
+    warn "sudo is unavailable; the packages cannot be installed automatically."
+    printf 'Install them manually as an administrator with:\n  pacman -S --needed %s\n' \
+      "${missing_packages[*]}"
+    return 1
+  fi
+
+  printf 'Install these Arch Linux packages now with pacman? [y/N] '
+  if ! IFS= read -r answer; then
+    answer=""
+  fi
+  case "${answer,,}" in
+    y | yes) ;;
+    *)
+      warn "dependency installation declined; no packages were installed."
+      return 1
+      ;;
+  esac
+
+  printf 'Installing missing Arch Linux packages:\n'
+  printf '  sudo pacman -S --needed --noconfirm %s\n' \
+    "${missing_packages[*]}"
+  if ! sudo pacman -S --needed --noconfirm "${missing_packages[@]}"; then
+    warn "pacman could not install the missing packages."
+    return 1
+  fi
+
+  collect_missing_dependencies
+  if (( ${#missing_packages[@]} > 0 )); then
+    still_missing=("${missing_packages[@]}")
+    warn "dependencies are still unavailable after package installation: ${still_missing[*]}"
+    return 1
+  fi
+  printf 'Dependencies installed.\n'
+}
 
 while (( $# )); do
   case "$1" in
@@ -75,12 +295,12 @@ done
 
 [[ $prefix == /* ]] || die "--prefix must be an absolute path"
 
-required=(cmake c++ make omarchy)
-missing=()
-for tool in "${required[@]}"; do
-  command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
-done
-(( ${#missing[@]} == 0 )) || die "missing build tools: ${missing[*]}"
+if [[ -r /etc/arch-release ]]; then
+  arch_linux=true
+fi
+if command -v pacman >/dev/null 2>&1; then
+  pacman_available=true
+fi
 
 manifest="$prefix/share/omadrawr/install-manifest.txt"
 backup_root="$prefix/state/omadrawr/installer-backups"
@@ -233,12 +453,6 @@ remove_theme_hook() {
   rm -f -- "$theme_hook_record"
 }
 
-if $check_only; then
-  "$root/bin/build"
-  echo "Build check: OK"
-  exit 0
-fi
-
 if $uninstall; then
   [[ -f $manifest ]] || die "installation manifest not found: $manifest"
   while IFS= read -r file; do
@@ -287,11 +501,33 @@ if $uninstall; then
   exit 0
 fi
 
+resolve_dependencies || exit 1
+
+if $check_only; then
+  if $dry_run; then
+    if $dependency_install_required; then
+      printf 'Dry run: build check skipped because dependencies are missing.\n'
+    else
+      "$root/bin/build"
+      echo "Build check: OK"
+    fi
+    exit 0
+  fi
+  "$root/bin/build"
+  echo "Build check: OK"
+  exit 0
+fi
+
 legacy_present=false
 [[ -e $legacy_binary || -e $legacy_desktop || -e $legacy_icon ]] &&
   legacy_present=true
 
 if $dry_run; then
+  if $dependency_install_required; then
+    printf 'After those dependencies are installed, the installer would:\n'
+  else
+    printf 'Would build and install:\n'
+  fi
   if $legacy_present; then
     printf 'Would back up legacy installation files:\n'
     for file in "$legacy_binary" "$legacy_desktop" "$legacy_icon"; do
@@ -302,7 +538,9 @@ if $dry_run; then
         "$legacy_desktop"
     fi
   fi
-  printf 'Would build and install:\n'
+  if $dependency_install_required; then
+    printf '  Build OmaDrawr and install:\n'
+  fi
   for target in "${targets[@]}"; do
     printf '  %s\n' "$target"
   done
