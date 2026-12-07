@@ -1,0 +1,15 @@
+[Icon Theme]
+Name=Hicolor
+Directories=scalable/apps,scalable/mimetypes
+
+[scalable/apps]
+Size=64
+Scale=1
+Type=Scalable
+Context=Applications
+
+[scalable/mimetypes]
+Size=64
+Scale=1
+Type=Scalable
+Context=MimeTypes

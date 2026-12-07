@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Nested Action
+Exec=nested-action
+Icon=test-themed
+Categories=Utility;

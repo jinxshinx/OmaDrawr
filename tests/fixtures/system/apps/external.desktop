@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Packaged External
+Exec=external
+Icon=application-x-executable
+Categories=Utility;

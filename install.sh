@@ -1,0 +1,377 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage:
+  ./install.sh [--prefix DIR] [--check] [--dry-run]
+  ./install.sh [--prefix DIR] --uninstall [--dry-run]
+
+Install or update OmaDrawr below DIR (default: ~/.local):
+
+  DIR/bin/omadrawr
+  DIR/share/applications/omadrawr.desktop
+  DIR/share/icons/hicolor/scalable/apps/omadrawr.svg
+
+The current Omarchy theme renders OmaDrawr's template into the launcher icon.
+If the renderer or theme palette is unavailable, the packaged static SVG
+remains in place as the fallback.
+
+If an old omarchy-app-drawer-manager launcher would create a duplicate drawer
+entry, it is backed up and moved aside automatically. Its executable, icon,
+application state, entry backups, and recovery manifests are left untouched.
+Uninstall restores that launcher when it was moved aside.
+
+Installation also registers a namespaced Omarchy theme-set hook so custom
+application template icons are regenerated after a theme switch even when
+OmaDrawr is closed. Existing theme-set hooks are never overwritten.
+
+The installer never changes Omarchy themes, native icon sets, GTK/Qt icon
+themes, existing theme hooks, Zeldacraft, or Flat-Remix configuration.
+EOF
+}
+
+die() {
+  printf 'install.sh: %s\n' "$*" >&2
+  exit 1
+}
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+prefix="${HOME}/.local"
+check_only=false
+uninstall=false
+dry_run=false
+
+while (( $# )); do
+  case "$1" in
+    --prefix)
+      (( $# >= 2 )) || die "--prefix needs a directory"
+      prefix=$2
+      shift
+      ;;
+    --check)
+      check_only=true
+      ;;
+    --uninstall)
+      uninstall=true
+      ;;
+    --dry-run)
+      dry_run=true
+      ;;
+    --migrate-legacy)
+      # Kept as a compatibility alias for the previous installer.
+      ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *)
+      die "unknown option: $1 (use --help)"
+      ;;
+  esac
+  shift
+done
+
+[[ $prefix == /* ]] || die "--prefix must be an absolute path"
+
+required=(cmake c++ make omarchy)
+missing=()
+for tool in "${required[@]}"; do
+  command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
+done
+(( ${#missing[@]} == 0 )) || die "missing build tools: ${missing[*]}"
+
+manifest="$prefix/share/omadrawr/install-manifest.txt"
+backup_root="$prefix/state/omadrawr/installer-backups"
+targets=(
+  "$prefix/bin/omadrawr"
+  "$prefix/share/applications/omadrawr.desktop"
+  "$prefix/share/icons/hicolor/scalable/apps/omadrawr.svg"
+  "$prefix/share/omadrawr/OmaDrawr.svg.tpl"
+  "$prefix/share/omadrawr/theme-set-hook"
+)
+legacy_binary="$prefix/bin/omarchy-app-drawer-manager"
+legacy_desktop="$prefix/share/applications/omarchy-app-drawer-manager.desktop"
+legacy_icon="$prefix/share/icons/hicolor/scalable/apps/omarchy-app-drawer-manager.svg"
+legacy_desktop_aside="$legacy_desktop.omadrawr-legacy"
+theme_hook_source="$root/share/90-omadrawr-template-icons"
+theme_hook_root="$HOME/.config/omarchy/hooks/theme-set.d"
+theme_hook_record="$prefix/share/omadrawr/theme-set-hook-path"
+
+new_backup_directory() {
+  local base="$backup_root/$(date -u +%Y%m%dT%H%M%SZ)"
+  local candidate="$base"
+  local suffix=1
+  while [[ -e $candidate ]]; do
+    candidate="$base-$suffix"
+    (( ++suffix ))
+  done
+  mkdir -p -- "$candidate"
+  printf '%s\n' "$candidate"
+}
+
+render_launcher_icon() {
+  local destination="$1"
+  local renderer theme_directory work rendered temporary
+  renderer=$(command -v omarchy-theme-set-templates 2>/dev/null || true)
+  theme_directory="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/current/theme"
+  [[ -n $renderer && -x $renderer ]] || return 1
+  [[ -f $theme_directory/colors.toml ]] || return 1
+
+  work=$(mktemp -d "${TMPDIR:-/tmp}/omadrawr-icon.XXXXXX") || return 1
+  if ! mkdir -p -- "$work/set" "$work/out" ||
+      ! cp -- "$root/icon/OmaDrawr.svg.tpl" \
+        "$work/set/OmaDrawr.svg.tpl"; then
+    rm -rf -- "$work"
+    return 1
+  fi
+  if ! OMARCHY_PATH="${OMARCHY_PATH:-/usr/share/omarchy}" \
+      "$renderer" --icons "$theme_directory" "$work/out" "$work/set"; then
+    rm -rf -- "$work"
+    return 1
+  fi
+  rendered="$work/out/OmaDrawr.svg"
+  if [[ ! -s $rendered ]]; then
+    rm -rf -- "$work"
+    return 1
+  fi
+
+  temporary=$(mktemp "$destination.new.XXXXXX") || {
+    rm -rf -- "$work"
+    return 1
+  }
+  if ! cp -- "$rendered" "$temporary"; then
+    rm -f -- "$temporary"
+    rm -rf -- "$work"
+    return 1
+  fi
+  if ! chmod --reference="$destination" "$temporary" 2>/dev/null; then
+    chmod 0644 "$temporary" || {
+      rm -f -- "$temporary"
+      rm -rf -- "$work"
+      return 1
+    }
+  fi
+  if ! mv -- "$temporary" "$destination"; then
+    rm -f -- "$temporary"
+    rm -rf -- "$work"
+    return 1
+  fi
+  rm -rf -- "$work"
+}
+
+select_theme_hook_path() {
+  local recorded recorded_hash candidate suffix source_hash
+  source_hash=$(sha256sum "$theme_hook_source" | cut -d' ' -f1)
+  if [[ -f $theme_hook_record ]]; then
+    {
+      IFS= read -r recorded
+      IFS= read -r recorded_hash || recorded_hash=""
+    } <"$theme_hook_record"
+    if [[ $recorded == "$theme_hook_root/"* && -f $recorded &&
+          $(head -n 3 "$recorded") == *"Managed by OmaDrawr"* &&
+          $(sha256sum "$recorded" | cut -d' ' -f1) == "$recorded_hash" ]]; then
+      printf '%s\n' "$recorded"
+      return
+    fi
+  fi
+  for suffix in {90..99}; do
+    candidate="$theme_hook_root/$suffix-omadrawr-template-icons"
+    if [[ ! -e $candidate ]] ||
+        [[ -f $candidate &&
+          $(head -n 3 "$candidate") == *"Managed by OmaDrawr"* &&
+          $(sha256sum "$candidate" | cut -d' ' -f1) == "$source_hash" ]]; then
+      printf '%s\n' "$candidate"
+      return
+    fi
+  done
+  return 1
+}
+
+install_theme_hook() {
+  local destination="$1"
+  local temporary source
+  [[ -x $(command -v omarchy 2>/dev/null || true) ]] || {
+    die "the omarchy command is required to install the theme-set hook"
+  }
+  [[ -f $theme_hook_source ]] || die "theme-set hook source is missing"
+
+  temporary=$(mktemp -d "${TMPDIR:-/tmp}/omadrawr-hook.XXXXXX")
+  source="$temporary/${destination##*/}"
+  cp -- "$theme_hook_source" "$source"
+  if ! omarchy hook install theme-set "$source" >/dev/null; then
+    rm -rf -- "$temporary"
+    die "failed to install the OmaDrawr theme-set hook"
+  fi
+  rm -rf -- "$temporary"
+
+  mkdir -p -- "$(dirname -- "$theme_hook_record")"
+  {
+    printf '%s\n' "$destination"
+    sha256sum "$destination" | cut -d' ' -f1
+  } >"$theme_hook_record"
+  printf 'Installed OmaDrawr theme-set hook: %s\n' "$destination"
+}
+
+remove_theme_hook() {
+  local recorded recorded_hash
+  [[ -f $theme_hook_record ]] || return
+  {
+    IFS= read -r recorded
+    IFS= read -r recorded_hash || recorded_hash=""
+  } <"$theme_hook_record"
+  if [[ $recorded == "$theme_hook_root/"* && -f $recorded &&
+        ! -L $recorded &&
+        $(head -n 3 "$recorded") == *"Managed by OmaDrawr"* &&
+        $(sha256sum "$recorded" | cut -d' ' -f1) == "$recorded_hash" ]]; then
+    mkdir -p -- "$backup_directory/hook"
+    cp -p -- "$recorded" "$backup_directory/hook/"
+    rm -f -- "$recorded"
+    printf 'Removed OmaDrawr theme-set hook: %s\n' "$recorded"
+  fi
+  rm -f -- "$theme_hook_record"
+}
+
+if $check_only; then
+  "$root/bin/build"
+  echo "Build check: OK"
+  exit 0
+fi
+
+if $uninstall; then
+  [[ -f $manifest ]] || die "installation manifest not found: $manifest"
+  while IFS= read -r file; do
+    [[ -z $file ]] && continue
+    [[ $file == "$prefix/"* ]] || die "refusing manifest path outside prefix: $file"
+  done < "$manifest"
+
+  if $dry_run; then
+    printf 'Would back up and remove:\n'
+    sed 's/^/  /' "$manifest"
+    if [[ -e $legacy_desktop_aside && ! -e $legacy_desktop ]]; then
+      printf 'Would restore the moved legacy launcher:\n  %s\n' "$legacy_desktop"
+    fi
+    if [[ -f $theme_hook_record ]]; then
+      printf 'Would remove the recorded OmaDrawr theme-set hook:\n  %s\n' \
+        "$(head -n 1 "$theme_hook_record")"
+    fi
+    exit 0
+  fi
+
+  backup_directory=$(new_backup_directory)
+  while IFS= read -r file; do
+    [[ -z $file || ! -e $file ]] && continue
+    relative=${file#"$prefix"/}
+    mkdir -p -- "$backup_directory/$(dirname -- "$relative")"
+    cp -p -- "$file" "$backup_directory/$relative"
+    printf 'Backed up: %s\n' "$file"
+  done < "$manifest"
+
+  while IFS= read -r file; do
+    [[ -z $file || ! -e $file ]] && continue
+    rm -f -- "$file"
+    printf 'Removed: %s\n' "$file"
+  done < "$manifest"
+  rm -f -- "$manifest"
+  remove_theme_hook
+
+  if [[ -e $legacy_desktop_aside && ! -e $legacy_desktop ]]; then
+    mv -- "$legacy_desktop_aside" "$legacy_desktop"
+    printf 'Restored legacy launcher: %s\n' "$legacy_desktop"
+  fi
+
+  rmdir -- "$prefix/share/omadrawr" 2>/dev/null || true
+  printf 'Uninstalled. Installer backups are in %s\n' "$backup_directory"
+  printf 'Legacy executable and application recovery data were left intact.\n'
+  exit 0
+fi
+
+legacy_present=false
+[[ -e $legacy_binary || -e $legacy_desktop || -e $legacy_icon ]] &&
+  legacy_present=true
+
+if $dry_run; then
+  if $legacy_present; then
+    printf 'Would back up legacy installation files:\n'
+    for file in "$legacy_binary" "$legacy_desktop" "$legacy_icon"; do
+      [[ -e $file ]] && printf '  %s\n' "$file"
+    done
+    if [[ -e $legacy_desktop ]]; then
+      printf 'Would move the conflicting legacy launcher aside:\n  %s\n' \
+        "$legacy_desktop"
+    fi
+  fi
+  printf 'Would build and install:\n'
+  for target in "${targets[@]}"; do
+    printf '  %s\n' "$target"
+  done
+  printf 'Would install a namespaced Omarchy theme-set hook under:\n  %s\n' \
+    "$theme_hook_root"
+  exit 0
+fi
+
+"$root/bin/build"
+hook_destination=$(select_theme_hook_path) ||
+  die "no free OmaDrawr theme-set hook name is available"
+
+needs_backup=false
+for file in "${targets[@]}" "$legacy_binary" "$legacy_desktop" \
+    "$legacy_icon" "$hook_destination"; do
+  [[ -e $file ]] && needs_backup=true
+done
+
+backup_directory=""
+if $needs_backup; then
+  backup_directory=$(new_backup_directory)
+  for file in "${targets[@]}"; do
+    [[ -e $file ]] || continue
+    relative=${file#"$prefix"/}
+    mkdir -p -- "$backup_directory/current/$(dirname -- "$relative")"
+    cp -p -- "$file" "$backup_directory/current/$relative"
+    printf 'Backed up: %s\n' "$file"
+  done
+  for file in "$legacy_binary" "$legacy_desktop" "$legacy_icon"; do
+    [[ -e $file ]] || continue
+    relative=${file#"$prefix"/}
+    mkdir -p -- "$backup_directory/legacy/$(dirname -- "$relative")"
+    cp -p -- "$file" "$backup_directory/legacy/$relative"
+    printf 'Backed up legacy file: %s\n' "$file"
+  done
+  if [[ -f $hook_destination ]]; then
+    mkdir -p -- "$backup_directory/hook"
+    cp -p -- "$hook_destination" "$backup_directory/hook/"
+    printf 'Backed up: %s\n' "$hook_destination"
+  fi
+  printf 'Installer backups: %s\n' "$backup_directory"
+fi
+
+if [[ -e $legacy_desktop ]]; then
+  moved_desktop="$legacy_desktop_aside"
+  if [[ -e $moved_desktop ]]; then
+    moved_desktop="$legacy_desktop.omadrawr-legacy.$(date -u +%Y%m%dT%H%M%SZ)"
+  fi
+  mv -- "$legacy_desktop" "$moved_desktop"
+  printf 'Moved conflicting legacy launcher aside: %s\n' "$moved_desktop"
+fi
+
+cmake --install "$root/build" --prefix "$prefix"
+mkdir -p -- "$(dirname -- "$manifest")"
+printf '%s\n' "${targets[@]}" > "$manifest"
+install_theme_hook "$hook_destination"
+
+if render_launcher_icon \
+    "$prefix/share/icons/hicolor/scalable/apps/omadrawr.svg"; then
+  printf 'Installed rendered Omarchy icon.\n'
+else
+  printf 'Using the static icon fallback for the launcher.\n'
+fi
+
+printf '\nInstalled OmaDrawr.\n'
+if $legacy_present; then
+  printf 'Legacy executable retained: %s\n' "$legacy_binary"
+fi
+case ":${PATH:-}:" in
+  *":$prefix/bin:"*) ;;
+  *) printf 'Add %s to PATH to run it directly.\n' "$prefix/bin" ;;
+esac

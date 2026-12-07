@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Only KDE
+Exec=only-kde
+Icon=application-x-executable
+OnlyShowIn=KDE;
+Categories=Utility;

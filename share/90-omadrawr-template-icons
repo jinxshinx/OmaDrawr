@@ -1,0 +1,299 @@
+#!/bin/bash
+
+# Managed by OmaDrawr. Regenerates OmaDrawr and per-application template icons
+# after Omarchy has made the new theme current.
+
+set -uo pipefail
+
+hook_version=2
+theme_slug=${1:-}
+if [[ -z $theme_slug ]]; then
+  echo "omadrawr theme hook: missing theme name" >&2
+  exit 2
+fi
+
+app_state_home="${XDG_STATE_HOME:-$HOME/.local/state}"
+data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+current="$HOME/.local/state/omarchy/current"
+theme_dir="$current/theme"
+theme_name_file="$current/theme.name"
+colors_file="$theme_dir/colors.toml"
+entries_dir="$app_state_home/omadrawr/entries"
+icons_root="$data_home/omadrawr/icons"
+apps_dir="$data_home/applications"
+launcher_icons="$data_home/icons/hicolor/scalable/apps"
+stamp_file="$app_state_home/omadrawr/theme-set-hook.state"
+renderer=$(command -v omarchy-theme-set-templates 2>/dev/null || true)
+
+[[ -f $colors_file ]] || exit 0
+if [[ -f $theme_name_file && $(<"$theme_name_file") != "$theme_slug" ]]; then
+  # A newer switch replaced this queued activation.
+  exit 0
+fi
+if [[ -z $renderer || ! -x $renderer ]]; then
+  echo "omadrawr theme hook: Omarchy template renderer is unavailable" >&2
+  exit 1
+fi
+for command in jq python3 realpath sha256sum flock; do
+  command -v "$command" >/dev/null 2>&1 || {
+    echo "omadrawr theme hook: $command is unavailable" >&2
+    exit 1
+  }
+done
+
+runtime="${XDG_RUNTIME_DIR:-/tmp}"
+mkdir -p -- "$runtime" "$app_state_home/omadrawr" || exit 1
+exec 9>"$runtime/omadrawr-theme-set-${UID}.lock"
+flock 9
+
+# The current theme must still be the one this hook was called for after the
+# lock is held, since hook batches can overlap during quick theme switches.
+if [[ -f $theme_name_file && $(<"$theme_name_file") != "$theme_slug" ]]; then
+  exit 0
+fi
+
+theme_hash=$(sha256sum -- "$colors_file" | cut -d' ' -f1)
+entries_hash="$(
+  find "$entries_dir" -maxdepth 1 -type f -name '*.json' -print0 2>/dev/null |
+    sort -z |
+    xargs -0 -r sha256sum |
+    sha256sum |
+    cut -d' ' -f1
+)"
+
+default_template=${OMADRAWR_DEFAULT_TEMPLATE:-}
+if [[ -z $default_template ]]; then
+  for candidate in \
+    "$data_home/omadrawr/OmaDrawr.svg.tpl" \
+    "$HOME/.local/share/omadrawr/OmaDrawr.svg.tpl" \
+    "/usr/share/omadrawr/OmaDrawr.svg.tpl"; do
+    if [[ -f $candidate ]]; then
+      default_template=$candidate
+      break
+    fi
+  done
+fi
+if [[ -z $default_template ]] && command -v omadrawr >/dev/null 2>&1; then
+  binary=$(realpath -- "$(command -v omadrawr)")
+  candidate="$(dirname -- "$(dirname -- "$binary")")/share/omadrawr/OmaDrawr.svg.tpl"
+  [[ -f $candidate ]] && default_template=$candidate
+fi
+default_hash=""
+if [[ -f $default_template ]]; then
+  default_hash=$(sha256sum -- "$default_template" | cut -d' ' -f1)
+fi
+
+stamp="$hook_version $theme_slug $theme_hash $entries_hash $default_hash"
+if [[ -f $stamp_file && $(<"$stamp_file") == "$stamp" ]]; then
+  exit 0
+fi
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/omadrawr-theme-set.XXXXXX") || exit 1
+trap 'rm -rf -- "$work"' EXIT
+
+failures=0
+changed=0
+index=0
+
+render_template() {
+  local source=$1
+  local destination=$2
+  local set_dir out_dir candidate temporary
+  [[ -f $source && ! -L $source ]] || return 1
+  set_dir="$work/set-$index"
+  out_dir="$work/out-$index"
+  mkdir -p -- "$set_dir" "$out_dir" || return 1
+  (( ++index ))
+  cp -- "$source" "$set_dir/custom.svg.tpl" || return 1
+  OMARCHY_PATH="${OMARCHY_PATH:-/usr/share/omarchy}" \
+    "$renderer" --icons "$theme_dir" "$out_dir" "$set_dir" || return 1
+  candidate="$out_dir/custom.svg"
+  [[ -s $candidate ]] || return 1
+  ! grep -q '{{' "$candidate" || return 1
+
+  mkdir -p -- "$(dirname -- "$destination")" || return 1
+  temporary=$(mktemp "$destination.new.XXXXXX") || return 1
+  if ! cp -- "$candidate" "$temporary"; then
+    rm -f -- "$temporary"
+    return 1
+  fi
+  if ! chmod --reference="$destination" "$temporary" 2>/dev/null; then
+    chmod 0644 "$temporary" || {
+      rm -f -- "$temporary"
+      return 1
+    }
+  fi
+  if ! mv -f -- "$temporary" "$destination"; then
+    rm -f -- "$temporary"
+    return 1
+  fi
+  (( ++changed ))
+}
+
+desktop_icon_value() {
+  local rendered=$1
+  local encoded
+  encoded=$(python3 - "$rendered" <<'PY'
+import sys
+import urllib.parse
+print(urllib.parse.quote(sys.argv[1], safe="/"))
+PY
+  ) || return 1
+  printf 'file://%s?theme=%s\n' "$encoded" "$theme_hash"
+}
+
+current_icon_from_desktop() {
+  awk '
+    BEGIN { section = "" }
+    /^\[/ { section = $0 }
+    section == "[Desktop Entry]" && /^Icon=/ {
+      sub(/^Icon=/, "")
+      print
+      exit
+    }
+  ' "$1"
+}
+
+icon_matches_rendered() {
+  local icon=$1
+  local rendered=$2
+  [[ $icon == "$rendered" ]] && return 0
+  [[ $icon == file://* ]] || return 1
+  local path=${icon#file://}
+  path=${path%%\?*}
+  [[ $(realpath -m -- "$path") == $(realpath -m -- "$rendered") ]]
+}
+
+update_desktop_icon() {
+  local state_file=$1
+  local rendered=$2
+  local desktop_file icon replacement temporary candidate
+
+  desktop_file=$(jq -r '.customIconDesktopFile // empty' "$state_file" 2>/dev/null) ||
+    return 1
+  if [[ -z $desktop_file ]]; then
+    while IFS= read -r candidate; do
+      [[ -f $candidate && ! -L $candidate ]] || continue
+      grep -q '^X-OmaDrawr-Managed=true$' "$candidate" || continue
+      icon=$(current_icon_from_desktop "$candidate")
+      if icon_matches_rendered "$icon" "$rendered"; then
+        desktop_file=$candidate
+        break
+      fi
+    done < <(find "$apps_dir" -maxdepth 1 -type f -name '*.desktop' -print)
+  fi
+
+  desktop_file=$(realpath -m -- "$desktop_file")
+  [[ $desktop_file == "$(realpath -m -- "$apps_dir")/"* ]] || return 1
+  [[ -f $desktop_file && ! -L $desktop_file ]] || return 1
+  grep -q '^X-OmaDrawr-Managed=true$' "$desktop_file" || return 1
+  icon=$(current_icon_from_desktop "$desktop_file")
+  icon_matches_rendered "$icon" "$rendered" || return 1
+
+  replacement=$(desktop_icon_value "$rendered") || return 1
+  [[ $icon != "$replacement" ]] || return 0
+
+  temporary=$(mktemp "$desktop_file.new.XXXXXX") || return 1
+  if ! awk -v replacement="Icon=$replacement" '
+    BEGIN { section = ""; replaced = 0 }
+    /^\[/ { section = $0 }
+    section == "[Desktop Entry]" && /^Icon=/ && !replaced {
+      print replacement
+      replaced = 1
+      next
+    }
+    { print }
+  ' "$desktop_file" >"$temporary"; then
+    rm -f -- "$temporary"
+    return 1
+  fi
+  if ! chmod --reference="$desktop_file" "$temporary" 2>/dev/null; then
+    chmod 0644 "$temporary" || {
+      rm -f -- "$temporary"
+      return 1
+    }
+  fi
+  if ! mv -f -- "$temporary" "$desktop_file"; then
+    rm -f -- "$temporary"
+    return 1
+  fi
+  (( ++changed ))
+}
+
+refresh_shell_icons() {
+  local revision_file="$current/icons.revision"
+  local content temporary
+  mkdir -p -- "$current" || return 1
+  exec 8>"$current/.icons.lock"
+  flock 8
+  content=$(<"$revision_file" 2>/dev/null || true)
+  [[ -n $content ]] || content="0	0"
+  temporary=$(mktemp "$current/.icons.omadrawr.XXXXXX") || return 1
+  if printf '%s\n' "$content" >"$temporary"; then
+    mv -f -- "$temporary" "$revision_file"
+  else
+    rm -f -- "$temporary"
+    return 1
+  fi
+}
+
+# OmaDrawr's own launcher icon uses Icon=omadrawr. Rendering before the
+# revision refresh makes the shell reload its revision-qualified icon URL.
+if [[ -n $default_template ]]; then
+  if ! render_template "$default_template" \
+      "$launcher_icons/omadrawr.svg"; then
+    echo "omadrawr theme hook: failed to render the OmaDrawr launcher icon" >&2
+    (( ++failures ))
+  fi
+fi
+
+icons_root=$(realpath -m -- "$icons_root")
+if [[ -d $entries_dir && -d $icons_root ]]; then
+  for entry in "$entries_dir"/*.json; do
+    [[ -f $entry && ! -L $entry ]] || continue
+    template=$(jq -r '.customIconTemplatePath // empty' "$entry" 2>/dev/null) ||
+      continue
+    rendered=$(jq -r '.customIconPath // empty' "$entry" 2>/dev/null) ||
+      continue
+    [[ -n $template && -n $rendered ]] || continue
+
+    template=$(realpath -m -- "$template")
+    rendered=$(realpath -m -- "$rendered")
+    if [[ $template != "$icons_root/"* || $rendered != "$icons_root/"* ||
+          $template != *.svg.tpl || $rendered != *.svg ||
+          ! -f $template || -L $template || -L $rendered ]]; then
+      echo "omadrawr theme hook: unsafe template registration in $entry" >&2
+      (( ++failures ))
+      continue
+    fi
+
+    if ! render_template "$template" "$rendered"; then
+      echo "omadrawr theme hook: failed to render $template" >&2
+      (( ++failures ))
+      continue
+    fi
+    if ! update_desktop_icon "$entry" "$rendered"; then
+      echo "omadrawr theme hook: failed to refresh the desktop icon for $entry" >&2
+      (( ++failures ))
+    fi
+  done
+fi
+
+if (( changed > 0 )) && ! refresh_shell_icons; then
+  echo "omadrawr theme hook: failed to notify the Omarchy shell" >&2
+  (( ++failures ))
+fi
+
+if (( failures == 0 )); then
+  temporary=$(mktemp "$stamp_file.new.XXXXXX") || exit 1
+  if printf '%s\n' "$stamp" >"$temporary" &&
+      mv -f -- "$temporary" "$stamp_file"; then
+    :
+  else
+    rm -f -- "$temporary"
+    exit 1
+  fi
+fi
+
+(( failures == 0 )) || exit 1
+exit 0

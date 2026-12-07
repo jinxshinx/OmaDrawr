@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Beta
+Comment=A hidden synthetic application
+Exec=beta
+Icon=missing-beta-icon
+Terminal=false
+Categories=Utility;
+NoDisplay=true

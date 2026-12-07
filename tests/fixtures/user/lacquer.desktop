@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Managed In Lacquer
+Exec=lacquer-entry
+Icon=application-x-executable
+Categories=Utility;
+X-Lacquer-Managed=true

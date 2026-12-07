@@ -1,0 +1,9 @@
+<RCC>
+    <qresource prefix="/">
+        <file alias="Main.qml">Main.qml</file>
+        <file alias="omadrawr.svg">../share/omadrawr.svg</file>
+        <file alias="omadrawr.svg.tpl">../icon/OmaDrawr.svg.tpl</file>
+        <file alias="application-x-executable.svg">../share/application-x-executable.svg</file>
+        <file alias="i18n/en.json">i18n/en.json</file>
+    </qresource>
+</RCC>

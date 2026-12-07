@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=CMake
+Exec=cmake-gui %f
+Icon=CMakeSetup
+Categories=Development;Building;

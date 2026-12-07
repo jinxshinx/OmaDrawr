@@ -1,0 +1,11 @@
+[Icon Theme]
+Name=Test Theme
+Comment=Synthetic icon theme for automated tests
+Inherits=hicolor
+Directories=scalable/apps
+
+[scalable/apps]
+Size=64
+Scale=1
+Type=Scalable
+Context=Applications

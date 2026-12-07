@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=Alpha
+Name[fr]=Alpha français
+GenericName=Alpha Tool
+Comment=A synthetic application used by the test suite
+Exec=alpha --flag %U
+Icon=test-themed
+Terminal=false
+Categories=Utility;Accessories;
+MimeType=text/plain;application/pdf;
+Keywords=alpha;example;synthetic;
+X-Synthetic-Key=preserve-me
+Actions=Action1;
+
+[Desktop Action Action1]
+Name=Open something
+Exec=alpha --action

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=No Display Example
+Exec=no-display
+Icon=application-x-executable
+NoDisplay=true
+Categories=Utility;

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Only Hyprland
+Exec=only-hyprland
+Icon=application-x-executable
+OnlyShowIn=Hyprland;
+Categories=Utility;

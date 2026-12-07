@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=OmaDrawr
+Comment=Find, rename, customize, and hide applications in the Omarchy app drawer
+Exec=omadrawr
+Icon=omadrawr
+Terminal=false
+Categories=Utility;Settings;
+StartupWMClass=omadrawr

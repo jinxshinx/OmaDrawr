@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Hidden File Example
+Exec=hidden-file
+Icon=application-x-executable
+Hidden=true
+Categories=Utility;

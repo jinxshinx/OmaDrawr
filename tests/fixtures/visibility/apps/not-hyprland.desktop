@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Not Hyprland
+Exec=not-hyprland
+Icon=application-x-executable
+NotShowIn=Hyprland;
+Categories=Utility;

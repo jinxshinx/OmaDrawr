@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Packaged Lacquer Entry
+Exec=lacquer-entry
+Icon=application-x-executable
+Categories=Utility;

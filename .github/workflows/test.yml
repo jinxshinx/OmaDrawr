@@ -1,0 +1,44 @@
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Build and test
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel cmake dbus git qt6-base qt6-declarative qt6-svg \
+            qt6-tools qt6-wayland
+
+      - name: Build and test as an ordinary user
+        run: |
+          useradd -m tester
+          chown -R tester .
+          su tester -c bin/test
+
+      - name: Test local installation and uninstall
+        run: su tester -c tests/install-smoke.sh
+
+      - name: Check QML
+        run: |
+          output=$(su tester -c '/usr/lib/qt6/bin/qmllint --unqualified disable src/*.qml' 2>&1 || true)
+          printf '%s\n' "$output"
+          if printf '%s\n' "$output" | grep -v 'Member "layoutDirection" not found on type "QQmlApplication"' |
+            grep -q 'Warning:'; then
+            exit 1
+          fi

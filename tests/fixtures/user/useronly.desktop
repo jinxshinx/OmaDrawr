@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=User Only
+Comment=An application entry that exists only in the user directory
+Exec=user-only
+Icon=test-themed
+Categories=Utility;
+X-User-Only-Key=preserve-this
