@@ -280,9 +280,6 @@ user-level override that has a matching original. Restoration backs up
 every affected override into one timestamped recovery directory and
 writes a manifest before removing anything.
 
-![Original-entry restoration
-preview](docs/media/original-entry-restore.png)
-
 Only regular user-level overrides with verified matching originals are
 removed. Omarchy's normal XDG precedence then exposes the original
 desktop entry again. The application rescans and deduplicates by desktop
