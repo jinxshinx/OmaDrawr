@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+
+# CI-only replacement for Omarchy's hook commands. The workflow installs this
+# ahead of PATH; regular OmaDrawr installations still use the real omarchy CLI.
+
+set -euo pipefail
+
+usage() {
+  cat >&2 <<'EOF'
+Usage:
+  omarchy hook install <type> <script>
+  omarchy hook run <type> <argument>
+EOF
+  exit 2
+}
+
+hooks_root="$HOME/.config/omarchy/hooks"
+
+[[ ${1:-} == hook ]] || usage
+
+case "${2:-}" in
+  install)
+    (( $# == 4 )) || usage
+    hook_type=$3
+    source=$4
+    [[ -n $hook_type && $hook_type != */* && $hook_type != . &&
+        $hook_type != .. ]] || {
+      printf 'Invalid hook type: %s\n' "$hook_type" >&2
+      exit 2
+    }
+    [[ -f $source ]] || {
+      printf 'Hook source not found: %s\n' "$source" >&2
+      exit 1
+    }
+    hook_name=${source##*/}
+    [[ -n $hook_name && $hook_name != . && $hook_name != .. ]] || {
+      printf 'Invalid hook filename: %s\n' "$source" >&2
+      exit 2
+    }
+    mkdir -p -- "$hooks_root/$hook_type.d"
+    cp -- "$source" "$hooks_root/$hook_type.d/$hook_name"
+    chmod 0755 "$hooks_root/$hook_type.d/$hook_name"
+    printf 'Installed %s hook: %s\n' "$hook_type" \
+      "$hooks_root/$hook_type.d/$hook_name"
+    ;;
+  run)
+    (( $# == 4 )) || usage
+    hook_type=$3
+    argument=$4
+    [[ -n $hook_type && $hook_type != */* && $hook_type != . &&
+        $hook_type != .. ]] || {
+      printf 'Invalid hook type: %s\n' "$hook_type" >&2
+      exit 2
+    }
+    shopt -s nullglob
+    hooks=("$hooks_root/$hook_type.d"/*)
+    (( ${#hooks[@]} > 0 )) || exit 0
+    for hook in "${hooks[@]}"; do
+      [[ -f $hook && -x $hook ]] || continue
+      "$hook" "$argument" || exit $?
+    done
+    ;;
+  *)
+    usage
+    ;;
+esac

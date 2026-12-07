@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+
+# CI-only implementation of the --icons renderer contract. It resolves the
+# palette roles used by OmaDrawr's SVG templates without requiring Omarchy.
+
+set -euo pipefail
+
+if (( $# != 4 )) || [[ $1 != --icons ]]; then
+  printf 'Usage: omarchy-theme-set-templates --icons <theme> <out> <set>\n' >&2
+  exit 2
+fi
+
+theme_dir=$2
+out_dir=$3
+set_dir=$4
+colors_file="$theme_dir/colors.toml"
+
+[[ -f $colors_file ]] || {
+  printf 'Theme palette not found: %s\n' "$colors_file" >&2
+  exit 2
+}
+[[ -d $set_dir ]] || {
+  printf 'Template set not found: %s\n' "$set_dir" >&2
+  exit 2
+}
+mkdir -p -- "$out_dir"
+
+shopt -s nullglob
+templates=("$set_dir"/*.svg.tpl)
+(( ${#templates[@]} > 0 )) || {
+  printf 'No SVG templates found in: %s\n' "$set_dir" >&2
+  exit 2
+}
+
+for template in "${templates[@]}"; do
+  [[ -f $template && ! -L $template ]] || {
+    printf 'Unsafe template source: %s\n' "$template" >&2
+    exit 2
+  }
+  name=${template##*/}
+  output="$out_dir/${name%.svg.tpl}.svg"
+  python3 - "$colors_file" "$template" "$output" <<'PY'
+import re
+import sys
+
+colors_path, template_path, output_path = sys.argv[1:]
+
+
+def palette_value(raw):
+    quote = None
+    escaped = False
+    for index, char in enumerate(raw):
+        if escaped:
+            escaped = False
+        elif char == "\\" and quote == '"':
+            escaped = True
+        elif quote:
+            if char == quote:
+                quote = None
+        elif char in "\"'":
+            quote = char
+        elif char == "#" and not re.match(
+            r"#[0-9A-Fa-f]{6}(?:\s|$)", raw[index:]
+        ):
+            raw = raw[:index]
+            break
+    value = raw.strip()
+    if len(value) >= 2 and value[0] in "\"'" and value[-1] == value[0]:
+        value = value[1:-1]
+    return value
+
+
+palette = {}
+with open(colors_path, encoding="utf-8") as colors:
+    for line in colors:
+        match = re.match(r"^\s*([A-Za-z0-9_-]+)\s*=\s*(.*?)\s*$", line)
+        if match:
+            palette[match.group(1)] = palette_value(match.group(2))
+
+accent = palette.get("icon_main", palette.get("accent"))
+if not accent:
+    raise SystemExit("Theme palette has no accent or icon_main role")
+
+
+def token_value(name):
+    suffix = ""
+    base = name
+    for candidate in ("_strip", "_rgb"):
+        if name.endswith(candidate):
+            suffix = candidate
+            base = name[: -len(candidate)]
+            break
+    value = palette.get(base)
+    if base == "icon_main":
+        value = value or accent
+    if value is None:
+        raise SystemExit(f"Unknown theme palette role: {base}")
+    if suffix == "_strip":
+        return value[1:] if value.startswith("#") else value
+    if suffix == "_rgb":
+        match = re.fullmatch(r"#([0-9A-Fa-f]{6})", value)
+        if not match:
+            raise SystemExit(f"Theme palette role {base} is not a hex color")
+        hex_value = match.group(1)
+        return ",".join(
+            str(int(hex_value[offset : offset + 2], 16))
+            for offset in (0, 2, 4)
+        )
+    return value
+
+
+with open(template_path, encoding="utf-8", newline="") as template:
+    source = template.read()
+
+token = re.compile(r"\{\{\s*([A-Za-z0-9_-]+)\s*\}\}")
+rendered = token.sub(lambda match: token_value(match.group(1)), source)
+if "{{" in rendered:
+    raise SystemExit("The mock renderer only supports simple palette tokens")
+
+with open(output_path, "w", encoding="utf-8", newline="") as output:
+    output.write(rendered)
+PY
+done

@@ -22,17 +22,24 @@ jobs:
       - name: Install build dependencies
         run: |
           pacman -Syu --noconfirm --needed \
-            base-devel cmake dbus git qt6-base qt6-declarative qt6-svg \
-            qt6-tools qt6-wayland
+            base-devel cmake dbus git jq libxml2 python qt6-base \
+            qt6-declarative qt6-svg qt6-tools qt6-wayland
+
+      - name: Install CI Omarchy command mocks
+        run: |
+          install -m 0755 tests/ci-mocks/omarchy /usr/local/bin/omarchy
+          install -m 0755 \
+            tests/ci-mocks/omarchy-theme-set-templates \
+            /usr/local/bin/omarchy-theme-set-templates
 
       - name: Build and test as an ordinary user
         run: |
           useradd -m tester
           chown -R tester .
-          su tester -c bin/test
+          su tester -c 'PATH=/usr/local/bin:$PATH bin/test'
 
       - name: Test local installation and uninstall
-        run: su tester -c tests/install-smoke.sh
+        run: su tester -c 'PATH=/usr/local/bin:$PATH tests/install-smoke.sh'
 
       - name: Check QML
         run: |
