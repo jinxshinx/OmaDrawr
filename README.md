@@ -48,33 +48,57 @@ Older or newer unverified Omarchy releases are not explicitly supported.
 It does not install or remove packages, launch applications, manage icon
 packs or themes, change startup items, or configure the desktop.
 
-## Build and run
+## Quick installation
 
-``` bash
+Clone the repository and run the installer:
+
+```bash
 git clone https://github.com/jinxshinx/OmaDrawr.git
 cd OmaDrawr
+./install.sh
+```
+
+The installer builds and installs OmaDrawr for the current user. The default
+installation prefix is `~/.local`.
+
+On Arch Linux, the installer checks for required dependencies and offers to
+install missing packages using `pacman`. Package installation requires
+`sudo` permission. On systems without `pacman`, install the required
+dependencies manually before running the installer.
+
+After installation, OmaDrawr is available from the application launcher. You
+can also start it from a terminal with:
+
+```bash
+~/.local/bin/omadrawr
+```
+
+To preview the installation without making changes:
+
+```bash
+./install.sh --dry-run
+```
+
+## Development
+
+To build and run OmaDrawr manually:
+
+```bash
 bin/build
 ./build/omadrawr
 ```
 
 Run the automated suite:
 
-``` bash
+```bash
 bin/test
 tests/install-smoke.sh
 /usr/lib/qt6/bin/qmllint --unqualified disable src/*.qml
 ```
 
-## Install for the current user
+The default installation prefix is `~/.local`. Use another prefix with:
 
-``` bash
-./install.sh --check
-./install.sh
-```
-
-The default prefix is `~/.local`. Use another prefix with:
-
-``` bash
+```bash
 ./install.sh --prefix "$HOME/.local"
 ```
 
