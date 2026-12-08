@@ -318,6 +318,11 @@ legacy_desktop_aside="$legacy_desktop.omadrawr-legacy"
 theme_hook_source="$root/share/90-omadrawr-template-icons"
 theme_hook_root="$HOME/.config/omarchy/hooks/theme-set.d"
 theme_hook_record="$prefix/share/omadrawr/theme-set-hook-path"
+hyprland_config="$HOME/.config/hypr/hyprland.lua"
+hyprland_rule_source="$root/share/omadrawr-hyprland.lua"
+hyprland_rule_record="$prefix/state/omadrawr/hyprland-rule-path"
+hyprland_rule_start="-- BEGIN OmaDrawr native blur"
+hyprland_rule_end="-- END OmaDrawr native blur"
 
 new_backup_directory() {
   local base="$backup_root/$(date -u +%Y%m%dT%H%M%SZ)"
@@ -453,6 +458,179 @@ remove_theme_hook() {
   rm -f -- "$theme_hook_record"
 }
 
+hyprland_block_hash() {
+  awk -v start="$hyprland_rule_start" -v finish="$hyprland_rule_end" '
+    $0 == start { inside = 1 }
+    inside { print }
+    inside && $0 == finish { found = 1; exit }
+    END { exit(found ? 0 : 1) }
+  ' "$1" | sha256sum | cut -d' ' -f1
+}
+
+hyprland_rule_status() {
+  local recorded recorded_hash actual_hash source_hash
+
+  [[ -f $hyprland_config ]] || {
+    printf 'missing\n'
+    return
+  }
+  grep -Fqx -- "$hyprland_rule_start" "$hyprland_config" ||
+    {
+      printf 'absent\n'
+      return
+    }
+  actual_hash=$(hyprland_block_hash "$hyprland_config") || {
+    printf 'modified\n'
+    return
+  }
+  source_hash=$(sha256sum "$hyprland_rule_source" | cut -d' ' -f1)
+
+  if [[ -f $hyprland_rule_record ]]; then
+    {
+      IFS= read -r recorded
+      IFS= read -r recorded_hash || recorded_hash=""
+    } <"$hyprland_rule_record"
+    if [[ $recorded != "$hyprland_config" || $recorded_hash != "$actual_hash" ]]; then
+      printf 'modified\n'
+      return
+    fi
+  elif [[ $actual_hash != "$source_hash" ]]; then
+    printf 'modified\n'
+    return
+  fi
+
+  if [[ $actual_hash == "$source_hash" ]]; then
+    printf 'current\n'
+  else
+    printf 'update\n'
+  fi
+}
+
+record_hyprland_rule() {
+  local hash
+
+  hash=$(hyprland_block_hash "$hyprland_config") || return 1
+  mkdir -p -- "$(dirname -- "$hyprland_rule_record")"
+  {
+    printf '%s\n' "$hyprland_config"
+    printf '%s\n' "$hash"
+  } >"$hyprland_rule_record"
+}
+
+install_hyprland_rule() {
+  local status temporary
+
+  [[ -f $hyprland_rule_source ]] || {
+    warn "Hyprland rule source is missing; native blur integration was not installed."
+    return
+  }
+  if [[ -L $hyprland_config ]]; then
+    warn "the Hyprland config is a symbolic link; leaving it untouched."
+    return
+  fi
+  status=$(hyprland_rule_status)
+  case "$status" in
+    missing)
+      printf 'Hyprland config not found; skipped the OmaDrawr window rule.\n'
+      return
+      ;;
+    current)
+      record_hyprland_rule ||
+        warn "could not record the existing OmaDrawr Hyprland rule."
+      return
+      ;;
+    modified)
+      warn "an existing OmaDrawr Hyprland rule was modified; it was left untouched."
+      return
+      ;;
+  esac
+
+  temporary=$(mktemp "$hyprland_config.new.XXXXXX") || {
+    warn "could not prepare the OmaDrawr Hyprland rule."
+    return
+  }
+  if ! awk -v start="$hyprland_rule_start" -v finish="$hyprland_rule_end" '
+      $0 == start { inside = 1; next }
+      inside && $0 == finish { inside = 0; next }
+      inside { next }
+      { print }
+    ' "$hyprland_config" >"$temporary" ||
+      ! cat -- "$hyprland_rule_source" >>"$temporary"; then
+    rm -f -- "$temporary"
+    warn "could not prepare the OmaDrawr Hyprland rule."
+    return
+  fi
+  if ! chmod --reference="$hyprland_config" "$temporary" 2>/dev/null; then
+    chmod 0644 "$temporary" || {
+      rm -f -- "$temporary"
+      warn "could not set permissions on the OmaDrawr Hyprland rule."
+      return
+    }
+  fi
+  if ! mv -f -- "$temporary" "$hyprland_config"; then
+    rm -f -- "$temporary"
+    warn "could not install the OmaDrawr Hyprland rule."
+    return
+  fi
+  record_hyprland_rule ||
+    warn "could not record the OmaDrawr Hyprland rule."
+  printf 'Installed OmaDrawr Hyprland blur rule: %s\n' "$hyprland_config"
+}
+
+remove_hyprland_rule() {
+  local recorded recorded_hash actual_hash temporary
+
+  [[ -f $hyprland_rule_record ]] || return 0
+  {
+    IFS= read -r recorded
+    IFS= read -r recorded_hash || recorded_hash=""
+  } <"$hyprland_rule_record"
+
+  if [[ $recorded != "$hyprland_config" || ! -f $hyprland_config ||
+        -L $hyprland_config ]]; then
+    warn "the recorded OmaDrawr Hyprland config is unavailable or unsafe; leaving it untouched."
+    rm -f -- "$hyprland_rule_record"
+    return
+  fi
+  actual_hash=$(hyprland_block_hash "$hyprland_config" 2>/dev/null || true)
+  if [[ -z $actual_hash || $actual_hash != "$recorded_hash" ]]; then
+    warn "the OmaDrawr Hyprland rule was modified; leaving it untouched."
+    rm -f -- "$hyprland_rule_record"
+    return
+  fi
+
+  mkdir -p -- "$backup_directory/config/hypr"
+  cp -p -- "$hyprland_config" "$backup_directory/config/hypr/hyprland.lua"
+  temporary=$(mktemp "$hyprland_config.new.XXXXXX") || {
+    warn "could not remove the OmaDrawr Hyprland rule."
+    return
+  }
+  if ! awk -v start="$hyprland_rule_start" -v finish="$hyprland_rule_end" '
+      $0 == start { inside = 1; next }
+      inside && $0 == finish { inside = 0; next }
+      inside { next }
+      { print }
+    ' "$hyprland_config" >"$temporary"; then
+    rm -f -- "$temporary"
+    warn "could not remove the OmaDrawr Hyprland rule."
+    return
+  fi
+  if ! chmod --reference="$hyprland_config" "$temporary" 2>/dev/null; then
+    chmod 0644 "$temporary" || {
+      rm -f -- "$temporary"
+      warn "could not set permissions after removing the OmaDrawr Hyprland rule."
+      return
+    }
+  fi
+  if ! mv -f -- "$temporary" "$hyprland_config"; then
+    rm -f -- "$temporary"
+    warn "could not remove the OmaDrawr Hyprland rule."
+    return
+  fi
+  rm -f -- "$hyprland_rule_record"
+  printf 'Removed OmaDrawr Hyprland blur rule: %s\n' "$hyprland_config"
+}
+
 if $uninstall; then
   [[ -f $manifest ]] || die "installation manifest not found: $manifest"
   while IFS= read -r file; do
@@ -469,6 +647,10 @@ if $uninstall; then
     if [[ -f $theme_hook_record ]]; then
       printf 'Would remove the recorded OmaDrawr theme-set hook:\n  %s\n' \
         "$(head -n 1 "$theme_hook_record")"
+    fi
+    if [[ -f $hyprland_rule_record ]]; then
+      printf 'Would remove the OmaDrawr Hyprland blur rule from:\n  %s\n' \
+        "$(head -n 1 "$hyprland_rule_record")"
     fi
     exit 0
   fi
@@ -487,6 +669,7 @@ if $uninstall; then
     rm -f -- "$file"
     printf 'Removed: %s\n' "$file"
   done < "$manifest"
+  remove_hyprland_rule
   rm -f -- "$manifest"
   remove_theme_hook
 
@@ -521,6 +704,7 @@ fi
 legacy_present=false
 [[ -e $legacy_binary || -e $legacy_desktop || -e $legacy_icon ]] &&
   legacy_present=true
+hyprland_rule_state=$(hyprland_rule_status)
 
 if $dry_run; then
   if $dependency_install_required; then
@@ -546,6 +730,16 @@ if $dry_run; then
   done
   printf 'Would install a namespaced Omarchy theme-set hook under:\n  %s\n' \
     "$theme_hook_root"
+  case "$hyprland_rule_state" in
+    absent | update)
+      printf 'Would install the OmaDrawr native blur rule in:\n  %s\n' \
+        "$hyprland_config"
+      ;;
+    modified)
+      printf 'Would preserve the modified OmaDrawr blur rule in:\n  %s\n' \
+        "$hyprland_config"
+      ;;
+  esac
   exit 0
 fi
 
@@ -558,6 +752,11 @@ for file in "${targets[@]}" "$legacy_binary" "$legacy_desktop" \
     "$legacy_icon" "$hook_destination"; do
   [[ -e $file ]] && needs_backup=true
 done
+if [[ -f $hyprland_config &&
+      ( $hyprland_rule_state == absent ||
+        $hyprland_rule_state == update ) ]]; then
+  needs_backup=true
+fi
 
 backup_directory=""
 if $needs_backup; then
@@ -581,6 +780,13 @@ if $needs_backup; then
     cp -p -- "$hook_destination" "$backup_directory/hook/"
     printf 'Backed up: %s\n' "$hook_destination"
   fi
+  if [[ -f $hyprland_config &&
+        ( $hyprland_rule_state == absent ||
+          $hyprland_rule_state == update ) ]]; then
+    mkdir -p -- "$backup_directory/config/hypr"
+    cp -p -- "$hyprland_config" "$backup_directory/config/hypr/hyprland.lua"
+    printf 'Backed up: %s\n' "$hyprland_config"
+  fi
   printf 'Installer backups: %s\n' "$backup_directory"
 fi
 
@@ -596,6 +802,7 @@ fi
 cmake --install "$root/build" --prefix "$prefix"
 mkdir -p -- "$(dirname -- "$manifest")"
 printf '%s\n' "${targets[@]}" > "$manifest"
+install_hyprland_rule
 install_theme_hook "$hook_destination"
 
 if render_launcher_icon \

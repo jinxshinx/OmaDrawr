@@ -45,3 +45,5 @@ install(FILES icon/OmaDrawr.svg.tpl DESTINATION ${CMAKE_INSTALL_DATADIR}/omadraw
 install(FILES share/90-omadrawr-template-icons
   DESTINATION ${CMAKE_INSTALL_DATADIR}/omadrawr
   RENAME theme-set-hook)
+install(FILES share/omadrawr-hyprland.lua
+  DESTINATION ${CMAKE_INSTALL_DATADIR}/omadrawr)

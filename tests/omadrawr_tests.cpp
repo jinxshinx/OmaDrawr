@@ -1282,6 +1282,24 @@ private slots:
     QVERIFY(QTest::qWaitForWindowExposed(window));
     window->requestActivate();
     QVERIFY(QTest::qWaitForWindowActive(window));
+    QCOMPARE(window->color().alpha(), 0);
+    auto *windowBackdrop = item(window->contentItem(), "windowBackdrop");
+    QVERIFY(windowBackdrop);
+    const QColor backdropColor =
+        windowBackdrop->property("color").value<QColor>();
+    QVERIFY(qAbs(backdropColor.alphaF() - 0.95) < 0.01);
+    const QColor panelColor =
+        window->property("panelColor").value<QColor>();
+    QCOMPARE(panelColor.alpha(), 255);
+    QVERIFY(!window->flags().testFlag(Qt::WindowStaysOnTopHint));
+    QVERIFY(!window->flags().testFlag(Qt::WindowTransparentForInput));
+    const QColor modalScrimColor =
+        window->property("modalScrimColor").value<QColor>();
+    QVERIFY(modalScrimColor.alpha() > 0);
+    QVERIFY(modalScrimColor.alpha() < 255);
+    QVERIFY(modalScrimColor.red() < 80);
+    QVERIFY(modalScrimColor.green() < 80);
+    QVERIFY(modalScrimColor.blue() >= modalScrimColor.red());
 
     auto *brandImage = item(window->contentItem(), "brandIcon");
     QVERIFY(brandImage);
@@ -1302,25 +1320,54 @@ private slots:
     QVERIFY(QMetaObject::invokeMethod(list, "positionViewAtBeginning"));
     QTRY_VERIFY(list->property("contentY").toDouble() == 0);
 
-    const qreal listX = list->property("x").toDouble();
-    const qreal listY = list->property("y").toDouble();
-    const qreal listWidth = list->property("width").toDouble();
-    const qreal listHeight = list->property("height").toDouble();
     const QSize windowSize = window->size();
     auto *notificationTimer = window->findChild<QObject *>("notificationTimer");
     auto *notificationBanner =
         window->findChild<QObject *>("notificationBanner");
+    auto *notificationSlot = item(window->contentItem(), "notificationSlot");
+    auto *search = item(window->contentItem(), "searchField");
     QVERIFY(notificationTimer);
     QVERIFY(notificationBanner);
+    QVERIFY(notificationSlot);
+    QVERIFY(search);
     QCOMPARE(notificationTimer->property("interval").toInt(), 4000);
+    QVERIFY(!notificationBanner->property("visible").toBool());
+    QVERIFY(!notificationSlot->isVisible());
 
     QVERIFY(backend.setEntryVisible("alpha", false));
     QTRY_VERIFY(notificationBanner->property("visible").toBool());
+    auto *notificationBannerItem =
+        qobject_cast<QQuickItem *>(notificationBanner);
+    QVERIFY(notificationBannerItem);
+    QVERIFY(notificationSlot->isVisible());
+    QTRY_COMPARE(notificationSlot->width(), search->width());
+    QCOMPARE(notificationSlot->x(), search->x());
+    QTRY_VERIFY(notificationBannerItem->height() > 0);
+    QVERIFY(notificationBannerItem->height() < 56);
+    QTRY_COMPARE(notificationBannerItem->width(),
+                 qMin<qreal>(760, notificationSlot->width()));
+    const QColor notificationColor =
+        notificationBannerItem->property("color").value<QColor>();
+    QVERIFY(qAbs(notificationColor.alphaF() - 0.12) < 0.01);
+    const QPointF searchBottom =
+        search->mapToItem(window->contentItem(),
+                          QPointF(search->width() / 2, search->height()));
+    const QPointF notificationTop =
+        notificationBannerItem->mapToItem(window->contentItem(),
+                                          QPointF(notificationBannerItem->width() / 2, 0));
+    QVERIFY(qAbs(notificationTop.x() - searchBottom.x()) < 1);
+    QVERIFY(qAbs(notificationTop.y() - searchBottom.y() - 8) < 2);
     QVERIFY(notificationTimer->property("running").toBool());
-    QCOMPARE(list->property("x").toDouble(), listX);
-    QCOMPARE(list->property("y").toDouble(), listY);
-    QCOMPARE(list->property("width").toDouble(), listWidth);
-    QCOMPARE(list->property("height").toDouble(), listHeight);
+    const QPointF listTop =
+        list->mapToItem(window->contentItem(), QPointF(0, 0));
+    const QPointF notificationBottom = notificationBannerItem->mapToItem(
+        window->contentItem(),
+        QPointF(0, notificationBannerItem->height()));
+    QVERIFY(notificationBottom.y() <= listTop.y());
+    const QString notificationCapture =
+        qEnvironmentVariable("OMADRAWR_TEST_SCREENSHOT");
+    if (!notificationCapture.isEmpty())
+      QVERIFY(window->grabWindow().save(notificationCapture));
     QCOMPARE(window->size(), windowSize);
 
     QTest::qWait(300);
@@ -1336,6 +1383,7 @@ private slots:
     QVERIFY(closeNotification);
     QVERIFY(QMetaObject::invokeMethod(closeNotification, "clicked"));
     QTRY_VERIFY(!notificationBanner->property("visible").toBool());
+    QVERIFY(!notificationSlot->isVisible());
     QVERIFY(!notificationTimer->property("running").toBool());
     QVERIFY(backend.lastStatus().isEmpty());
 
@@ -1347,8 +1395,6 @@ private slots:
     QVERIFY(backend.lastStatus().isEmpty());
     notificationTimer->setProperty("interval", 4000);
 
-    auto *search = item(window->contentItem(), "searchField");
-    QVERIFY(search);
     search->forceActiveFocus();
     for (const char c : QByteArray("Alpha"))
       QTest::keyClick(window, c);
@@ -1445,6 +1491,9 @@ private slots:
     QTRY_VERIFY(help->property("opened").toBool());
     QTest::keyClick(window, Qt::Key_Escape);
     QTRY_VERIFY(!help->property("visible").toBool());
+
+    window->resize(760, 540);
+    QTRY_COMPARE(window->size(), QSize(760, 540));
 
     QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     QCoreApplication::removeTranslator(&translator);

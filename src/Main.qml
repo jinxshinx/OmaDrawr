@@ -12,7 +12,7 @@ ApplicationWindow {
     minimumHeight: 520
     visible: true
     title: qsTr("OmaDrawr")
-    color: theme.background
+    color: "transparent"
 
     Material.theme: theme.light ? Material.Light : Material.Dark
     Material.accent: theme.accent
@@ -22,8 +22,14 @@ ApplicationWindow {
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     readonly property bool typing: searchField.activeFocus || renameField.activeFocus || help.opened
     readonly property var selected: backend.selectedEntry
+    // Match Omarchy's launcher surface alpha while keeping panels at the
+    // original opaque value so the application remains solid and readable.
+    readonly property color backdropColor: Qt.rgba(theme.background.r, theme.background.g,
+                                                   theme.background.b, 0.95)
     readonly property color panelColor: theme.colors.lighter_background || theme.background
     readonly property color mutedColor: theme.colors.muted || theme.foreground
+    readonly property color modalScrimColor: Qt.rgba(theme.background.r, theme.background.g,
+                                                     theme.background.b, theme.light ? 0.46 : 0.72)
 
     function iconUrl(icon, revision) {
         const source = backend.iconSource(icon)
@@ -81,6 +87,12 @@ ApplicationWindow {
         repeat: false
         property int notificationSerial: 0
         onTriggered: backend.clearMessages()
+    }
+
+    Rectangle {
+        objectName: "windowBackdrop"
+        anchors.fill: parent
+        color: win.backdropColor
     }
 
     Item {
@@ -154,6 +166,67 @@ ApplicationWindow {
                     text = ""
                     backend.searchText = ""
                     appList.forceActiveFocus()
+                }
+            }
+
+            Item {
+                id: notificationSlot
+                objectName: "notificationSlot"
+                Layout.fillWidth: true
+                Layout.topMargin: notificationBanner.visible ? -8 : 0
+                Layout.preferredHeight: notificationBanner.implicitHeight
+                visible: backend.lastError !== "" || backend.lastStatus !== ""
+
+                Rectangle {
+                    id: notificationBanner
+                    objectName: "notificationBanner"
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: Math.min(760, parent.width)
+                    implicitHeight: notificationLayout.implicitHeight
+                    visible: backend.lastError !== "" || backend.lastStatus !== ""
+                    radius: theme.radius
+                    color: backend.lastError !== ""
+                           ? Qt.rgba(theme.colors.red.r, theme.colors.red.g,
+                                     theme.colors.red.b, 0.16)
+                           : Qt.rgba(theme.accent.r, theme.accent.g,
+                                     theme.accent.b, 0.12)
+                    border.width: 1
+                    border.color: backend.lastError !== "" ? theme.colors.red : theme.accent
+
+                    RowLayout {
+                        id: notificationLayout
+                        anchors.fill: parent
+                        spacing: 4
+
+                        Label {
+                            id: notificationMessage
+                            objectName: "notificationMessage"
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 12
+                            Layout.topMargin: 10
+                            Layout.bottomMargin: 10
+                            text: backend.lastError !== "" ? backend.lastError : backend.lastStatus
+                            wrapMode: Text.Wrap
+                            color: theme.foreground
+                        }
+
+                        ToolButton {
+                            objectName: "notificationCloseButton"
+                            Layout.preferredWidth: 30
+                            Layout.preferredHeight: 30
+                            Layout.rightMargin: 5
+                            Layout.topMargin: 5
+                            Layout.alignment: Qt.AlignTop
+                            text: "×"
+                            font.pixelSize: 17
+                            padding: 0
+                            Accessible.name: qsTr("Dismiss notification")
+                            onClicked: {
+                                notificationTimer.stop()
+                                backend.clearMessages()
+                            }
+                        }
+                    }
                 }
             }
 
@@ -642,60 +715,6 @@ ApplicationWindow {
         }
     }
 
-    Rectangle {
-        id: notificationBanner
-        objectName: "notificationBanner"
-        parent: contentRoot
-        z: 20
-        anchors.horizontalCenter: parent.horizontalCenter
-        y: contentLayout.y + searchField.y + searchField.height + 8
-        width: Math.min(760, parent.width - 48)
-        implicitHeight: notificationLayout.implicitHeight
-        visible: backend.lastError !== "" || backend.lastStatus !== ""
-        radius: theme.radius
-        color: backend.lastError !== ""
-               ? Qt.rgba(theme.colors.red.r, theme.colors.red.g,
-                         theme.colors.red.b, 0.16)
-               : Qt.rgba(theme.accent.r, theme.accent.g,
-                         theme.accent.b, 0.12)
-        border.width: 1
-        border.color: backend.lastError !== "" ? theme.colors.red : theme.accent
-
-        RowLayout {
-            id: notificationLayout
-            anchors.fill: parent
-            spacing: 4
-
-            Label {
-                id: notificationMessage
-                Layout.fillWidth: true
-                Layout.leftMargin: 12
-                Layout.topMargin: 10
-                Layout.bottomMargin: 10
-                text: backend.lastError !== "" ? backend.lastError : backend.lastStatus
-                wrapMode: Text.Wrap
-                color: theme.foreground
-            }
-
-            ToolButton {
-                objectName: "notificationCloseButton"
-                Layout.preferredWidth: 30
-                Layout.preferredHeight: 30
-                Layout.rightMargin: 5
-                Layout.topMargin: 5
-                Layout.alignment: Qt.AlignTop
-                text: "×"
-                font.pixelSize: 17
-                padding: 0
-                Accessible.name: qsTr("Dismiss notification")
-                onClicked: {
-                    notificationTimer.stop()
-                    backend.clearMessages()
-                }
-            }
-        }
-    }
-
     Connections {
         target: backend
         function onSelectedEntryChanged() { win.loadSelectedName() }
@@ -736,6 +755,10 @@ ApplicationWindow {
             color: theme.background
             border.color: theme.colors.selection
             radius: theme.radius
+        }
+        Overlay.modal: Rectangle {
+            objectName: "modalScrim"
+            color: win.modalScrimColor
         }
         onOpened: {
             entryId = win.selected.entryId
@@ -834,6 +857,10 @@ ApplicationWindow {
             border.color: theme.colors.selection
             radius: theme.radius
         }
+        Overlay.modal: Rectangle {
+            objectName: "modalScrim"
+            color: win.modalScrimColor
+        }
 
         ColumnLayout {
             implicitWidth: 470
@@ -897,6 +924,10 @@ ApplicationWindow {
             color: theme.background
             border.color: theme.colors.selection
             radius: theme.radius
+        }
+        Overlay.modal: Rectangle {
+            objectName: "modalScrim"
+            color: win.modalScrimColor
         }
 
         ColumnLayout {
@@ -1027,6 +1058,10 @@ ApplicationWindow {
             color: theme.background
             border.color: theme.colors.selection
             radius: theme.radius
+        }
+        Overlay.modal: Rectangle {
+            objectName: "modalScrim"
+            color: win.modalScrimColor
         }
 
         ColumnLayout {

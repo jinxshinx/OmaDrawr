@@ -17,7 +17,7 @@ trap cleanup EXIT
 
 mkdir -p "$home/.local/state/omarchy/current/theme" \
   "$home/.local/share/applications" "$home/system/share/applications" \
-  "$home/.config/omarchy/hooks/theme-set.d"
+  "$home/.config/omarchy/hooks/theme-set.d" "$home/.config/hypr"
 printf '%s\n' \
   'mode = "dark"' \
   'background = "#101010"' \
@@ -27,6 +27,11 @@ printf '%s\n' \
 unrelated_hook="$home/.config/omarchy/hooks/theme-set.d/90-omadrawr-template-icons"
 printf '#!/bin/bash\nexit 0\n' > "$unrelated_hook"
 chmod 755 "$unrelated_hook"
+hyprland_config="$home/.config/hypr/hyprland.lua"
+printf '%s\n' \
+  '-- User Hyprland configuration sentinel.' \
+  '-- Keep this line after install and uninstall.' \
+  >"$hyprland_config"
 
 run_installer() {
   HOME="$home" \
@@ -44,6 +49,7 @@ verify_installation() {
   [[ -f $desktop ]]
   [[ -s $icon ]]
   [[ -f "$prefix/share/omadrawr/theme-set-hook" ]]
+  [[ -f "$prefix/share/omadrawr/omadrawr-hyprland.lua" ]]
   cmp -s "$prefix/share/omadrawr/OmaDrawr.svg.tpl" \
     "$root/icon/OmaDrawr.svg.tpl"
   grep -qx 'Name=OmaDrawr' "$desktop"
@@ -56,14 +62,22 @@ verify_installation() {
   [[ $(grep -l 'Managed by OmaDrawr' \
     "$home/.config/omarchy/hooks/theme-set.d"/* | wc -l) -eq 1 ]]
   cmp -s "$unrelated_hook" <(printf '#!/bin/bash\nexit 0\n')
+  grep -Fqx -- '-- BEGIN OmaDrawr native blur' "$hyprland_config"
+  grep -Fqx -- 'o.window("^omadrawr$", {' "$hyprland_config"
+  grep -Fqx -- '-- END OmaDrawr native blur' "$hyprland_config"
+  [[ $(grep -Fxc -- '-- BEGIN OmaDrawr native blur' "$hyprland_config") -eq 1 ]]
+  [[ -f "$prefix/state/omadrawr/hyprland-rule-path" ]]
 }
 
+initial_hyprland_hash=$(sha256sum "$hyprland_config" | cut -d' ' -f1)
 run_installer --check >"$work/check.log"
 grep -q '^Dependencies: OK$' "$work/check.log"
 grep -q '^Build check: OK$' "$work/check.log"
 [[ ! -e $prefix/bin/omadrawr ]]
+[[ $(sha256sum "$hyprland_config" | cut -d' ' -f1) == "$initial_hyprland_hash" ]]
 
 run_installer --dry-run >/dev/null
+[[ $(sha256sum "$hyprland_config" | cut -d' ' -f1) == "$initial_hyprland_hash" ]]
 run_installer >/dev/null
 verify_installation
 
@@ -99,8 +113,11 @@ update_backup_count=$(
 [[ $update_backup_count -eq 5 ]]
 [[ $(find "$prefix/state/omadrawr/installer-backups" \
   -path '*/hook/*' -type f | wc -l) -eq 1 ]]
+[[ $(find "$prefix/state/omadrawr/installer-backups" \
+  -path '*/config/hypr/hyprland.lua' -type f | wc -l) -eq 1 ]]
 
 run_installer --uninstall --dry-run >/dev/null
+verify_installation
 run_installer --uninstall >/dev/null
 [[ ! -e $target ]]
 [[ ! -e $prefix/share/applications/omadrawr.desktop ]]
@@ -108,6 +125,10 @@ run_installer --uninstall >/dev/null
 [[ ! -e $prefix/share/omadrawr/theme-set-hook ]]
 [[ ! -e $prefix/share/omadrawr/OmaDrawr.svg.tpl ]]
 [[ -f $unrelated_hook ]]
+grep -Fqx -- '-- User Hyprland configuration sentinel.' "$hyprland_config"
+grep -Fqx -- '-- Keep this line after install and uninstall.' "$hyprland_config"
+! grep -Fq -- '-- BEGIN OmaDrawr native blur' "$hyprland_config"
+[[ ! -e $prefix/state/omadrawr/hyprland-rule-path ]]
 ! grep -R -q 'Managed by OmaDrawr' \
   "$home/.config/omarchy/hooks/theme-set.d"
 
